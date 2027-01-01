@@ -30,6 +30,19 @@
     if (statusEl) statusEl.textContent = text;
   }
 
+  function primeSpeechSynthesis() {
+    if (!("speechSynthesis" in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const warmup = new SpeechSynthesisUtterance(" ");
+      warmup.volume = 0;
+      warmup.rate = TTS_RATE;
+      window.speechSynthesis.speak(warmup);
+    } catch {
+      // Ignore
+    }
+  }
+
   function getSevenTracks() {
     return [
       { id: 1, type: "audio", src: AUDIO_FILES[0], label: "prophesied.mp3" },
@@ -156,6 +169,7 @@
       drawLightningBolt(ctx, w * 0.78, 0, w * 0.54, h * 0.34, boltSeed + 3);
     }
 
+    // Top-left Transfiguration sunlight + strike glow
     const sun = ctx.createRadialGradient(0, 0, 10, 0, 0, w * 0.72);
     sun.addColorStop(0, `rgba(255, 255, 245, ${0.8 + flash})`);
     sun.addColorStop(0.32, "rgba(255, 240, 185, 0.34)");
@@ -163,6 +177,7 @@
     ctx.fillStyle = sun;
     ctx.fillRect(0, 0, w, h);
 
+    // White Aria title over top-left
     ctx.font = '48px "Aria", Georgia, serif';
     ctx.fillStyle = "#ffffff";
     ctx.shadowColor = "rgba(0,0,0,0.6)";
@@ -171,6 +186,7 @@
     ctx.fillText("Sermon on the Mnt", 32, 68);
     ctx.shadowBlur = 0;
 
+    // Caption bar
     ctx.fillStyle = "rgba(255, 252, 244, 0.92)";
     ctx.fillRect(0, h - 68, w, 68);
     ctx.font = "26px Georgia, serif";
@@ -189,10 +205,44 @@
     }
   }
 
+  async function pickLocalAudioFiles() {
+    return new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "audio/*";
+      input.multiple = true;
+      input.onchange = () => resolve(Array.from(input.files || []));
+      input.click();
+    });
+  }
+
   async function decodeAllAudio(ctx) {
     const map = new Map();
     const missing = [];
     if (!ctx) return { map, missing: [...AUDIO_FILES] };
+
+    if (window.location.protocol === "file:") {
+      setStatus("file:// detected — select the 4 MP3 files to include them in the WebM.");
+      const files = await pickLocalAudioFiles();
+      const byName = new Map(files.map((f) => [f.name, f]));
+
+      for (const src of AUDIO_FILES) {
+        const name = src.split("/").pop();
+        const file = byName.get(name);
+        if (!file) {
+          missing.push(src);
+          continue;
+        }
+        try {
+          const raw = await file.arrayBuffer();
+          const decoded = await ctx.decodeAudioData(raw);
+          map.set(src, decoded);
+        } catch {
+          missing.push(src);
+        }
+      }
+      return { map, missing };
+    }
 
     await Promise.all(
       AUDIO_FILES.map(async (src) => {
@@ -212,7 +262,7 @@
     return { map, missing };
   }
 
-  function playCueTone(ctx, dest, freq = 440, duration = 0.35) {
+  function playCueTone(ctx, dest, freq = 440, duration = 0.25) {
     if (!ctx || !dest) return;
     try {
       const osc = ctx.createOscillator();
@@ -254,8 +304,7 @@
         }
       }
 
-      // If decoding failed, play a brief cue into the WebM stream and try <audio> for speakers
-      playCueTone(ctx, dest, 330, 0.4);
+      playCueTone(ctx, dest, 330, 0.35);
       const audio = new Audio(src);
       currentAudio = audio;
       const done = () => {
@@ -271,17 +320,40 @@
   function speakTrack(text, ctx, dest, onCaption) {
     return new Promise((resolve) => {
       if (!isRunning || !text) return resolve();
-      if (onCaption) onCaption(text);
+      const cleaned = text.trim();
+      if (!cleaned) return resolve();
 
+      if (onCaption) onCaption(cleaned);
+      setStatus(`Speaking: "${cleaned}"`);
       playCueTone(ctx, dest, 528, 0.25);
 
-      if (!("speechSynthesis" in window)) return resolve();
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = TTS_RATE;
-      utterance.onend = resolve;
-      utterance.onerror = resolve;
-      window.speechSynthesis.speak(utterance);
+      if (!("speechSynthesis" in window)) {
+        setTimeout(resolve, Math.max(1200, cleaned.length * 70));
+        return;
+      }
+
+      let settled = false;
+      const estimatedMs = Math.min(12000, Math.max(1800, (cleaned.length * 75) / TTS_RATE));
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(fallbackTimer);
+        resolve();
+      };
+
+      const fallbackTimer = setTimeout(finish, estimatedMs);
+
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(cleaned);
+        utterance.rate = TTS_RATE;
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        finish();
+      }
     });
   }
 
@@ -318,7 +390,7 @@
     canvas.height = 720;
     const ctx = canvas.getContext("2d");
 
-    setStatus("Loading background & audio...");
+    setStatus("Loading Christ the Redeemer background & audio...");
     const bgImg = await loadBackgroundImage();
 
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -328,7 +400,6 @@
     }
     const audioDest = audioCtx ? audioCtx.createMediaStreamDestination() : null;
 
-    // Keep the Opus audio track alive from t=0 with an inaudible gain node
     let keepAliveOsc = null;
     if (audioCtx && audioDest) {
       keepAliveOsc = audioCtx.createOscillator();
@@ -427,6 +498,7 @@
 
   if (generateBtn) {
     generateBtn.addEventListener("click", () => {
+      primeSpeechSynthesis();
       generateAndAutodownloadWebm();
     });
   }
