@@ -121,13 +121,34 @@
     }
   }
 
-  // Only decode the four local MP3s. No external TTS fetch (avoids CORS on localhost / github.io).
-  async function decodeAllAudio(ctx, token) {
+  // StreamElements free TTS (Brian voice). Returns real MP3 that can be mixed into the WebM.
+  // This endpoint is commonly used by web alerts and is far more CORS-friendly than Google Translate.
+  async function fetchTtsArrayBuffer(text) {
+    const cleaned = (text || "").trim().slice(0, 250);
+    if (!cleaned) return null;
+    try {
+      const url =
+        "https://api.streamelements.com/kappa/v2/speech?voice=Brian&text=" +
+        encodeURIComponent(cleaned);
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) return null;
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength < 400) return null;
+      return buf;
+    } catch (err) {
+      console.warn("StreamElements TTS fetch failed:", err);
+      return null;
+    }
+  }
+
+  // Decode the four local MP3s + the three TTS phrases so everything can go into the WebM.
+  async function decodeAllAudio(ctx, token, ttsTexts) {
     const map = new Map();
-    const total = AUDIO_FILES.length;
+    const total = AUDIO_FILES.length + ttsTexts.length;
     let doneCount = 0;
     setStatus(`Buffering... (0/${total})`);
 
+    // 1) Local MP3s
     await Promise.all(
       AUDIO_FILES.map(async (src) => {
         const raw = await fetchArrayBuffer(src);
@@ -145,17 +166,42 @@
       })
     );
 
+    // 2) TTS audio (real speech that will be mixed into the WebM)
+    for (let i = 0; i < ttsTexts.length; i++) {
+      const key = `tts:${i}`;
+      const text = ttsTexts[i];
+      doneCount++;
+      if (token === runToken && isBuffering) {
+        setStatus(`Buffering TTS... (${doneCount}/${total})`);
+      }
+      if (!text || !ctx) {
+        map.set(key, null);
+        continue;
+      }
+      const raw = await fetchTtsArrayBuffer(text);
+      if (!raw) {
+        map.set(key, null);
+        continue;
+      }
+      try {
+        const decoded = await ctx.decodeAudioData(raw.slice(0));
+        map.set(key, decoded);
+      } catch {
+        map.set(key, null);
+      }
+    }
+
     return { map };
   }
 
   function getSevenTracks(ttsTexts) {
     return [
       { id: 1, type: "audio", src: AUDIO_FILES[0], label: "prophesied.mp3" },
-      { id: 2, type: "tts", text: ttsTexts[0] || "", label: "Thing Jesus did 1" },
+      { id: 2, type: "tts", ttsIndex: 0, text: ttsTexts[0] || "", label: "Thing Jesus did 1" },
       { id: 3, type: "audio", src: AUDIO_FILES[1], label: "devils.mp3" },
-      { id: 4, type: "tts", text: ttsTexts[1] || "", label: "Thing Jesus did 2" },
+      { id: 4, type: "tts", ttsIndex: 1, text: ttsTexts[1] || "", label: "Thing Jesus did 2" },
       { id: 5, type: "audio", src: AUDIO_FILES[2], label: "works.mp3" },
-      { id: 6, type: "tts", text: ttsTexts[2] || "", label: "Thing Jesus did 3" },
+      { id: 6, type: "tts", ttsIndex: 2, text: ttsTexts[2] || "", label: "Thing Jesus did 3" },
       { id: 7, type: "audio", src: AUDIO_FILES[3], label: "faithful_in_few_things.mp3" },
     ];
   }
@@ -324,17 +370,27 @@
     });
   }
 
-  // TTS: use speechSynthesis for live hearing only.
-  // The WebM receives matching-duration silence (browser speechSynthesis cannot be captured into MediaRecorder).
-  // This avoids all CORS / external-network issues on localhost and github.io.
-  function speakTrack(text, token) {
-    return new Promise((resolve) => {
-      if (!isPlaying || token !== runToken || !text) return resolve();
-      const cleaned = text.trim();
+  // Prefer real TTS audio that was fetched & decoded into bufferMap (goes into the WebM).
+  // Fall back to browser speechSynthesis (live only) + silence in the WebM if the fetch failed.
+  function recordTtsTrack(ttsIndex, text, bufferMap, token) {
+    return new Promise(async (resolve) => {
+      if (!isPlaying || token !== runToken) return resolve();
+
+      const key = `tts:${ttsIndex}`;
+      const decoded = bufferMap && bufferMap.get(key);
+
+      if (decoded) {
+        // Real speech is mixed into the WebM and also played to the speakers
+        setStatus(`Speaking (in WebM): "${(text || "").slice(0, 42)}${(text || "").length > 42 ? "…" : ""}"`);
+        await playBuffer(decoded, token);
+        return resolve();
+      }
+
+      // Fallback: live speechSynthesis (heard only) + matching silence in the WebM
+      const cleaned = (text || "").trim();
       if (!cleaned) return resolve();
 
-      // Caption stays as the short label (set by caller) — never the spoken words
-      setStatus(`Speaking: "${cleaned.slice(0, 48)}${cleaned.length > 48 ? "…" : ""}"`);
+      setStatus(`Speaking (live only): "${cleaned.slice(0, 42)}${cleaned.length > 42 ? "…" : ""}"`);
 
       if (!("speechSynthesis" in window)) {
         const ms = Math.max(1800, cleaned.length * 70);
@@ -365,9 +421,7 @@
       activeUtterance = utterance;
 
       try {
-        if (window.speechSynthesis.paused) {
-          window.speechSynthesis.resume();
-        }
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
         window.speechSynthesis.cancel();
 
         const voice = cachedMaleVoice || pickMaleVoice();
@@ -383,7 +437,6 @@
         utterance.onend = finish;
         utterance.onerror = () => finish();
 
-        // Short delay after cancel (Chrome reliability)
         setTimeout(() => {
           if (!isPlaying || token !== runToken || settled) return;
           try {
@@ -597,7 +650,7 @@
 
     const [, { map: bufferMap }] = await Promise.all([
       ensureVoicesReady(),
-      decodeAllAudio(audioCtx, token),
+      decodeAllAudio(audioCtx, token, ttsTexts),
     ]);
 
     if (token !== runToken) return;
@@ -666,8 +719,8 @@
 
         if (track.type === "audio") {
           await recordAudioTrack(track.src, bufferMap, token);
-        } else if (track.type === "tts" && track.text) {
-          await speakTrack(track.text, token);
+        } else if (track.type === "tts") {
+          await recordTtsTrack(track.ttsIndex, track.text, bufferMap, token);
         }
       }
     } while (loopEnabled && isPlaying && token === runToken);
