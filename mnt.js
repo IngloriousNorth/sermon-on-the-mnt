@@ -16,43 +16,62 @@
     { src: "images/consoling.jpg", caption: "Christ Consoling" },
   ];
 
+ // Direct original images (no /thumb/ URLs) + Met Open Access API fallback
   const JESUS_IMAGES = [
     {
       urls: [
+        "https://upload.wikimedia.org/wikipedia/commons/5/51/Transfiguration_Raphael.jpg",
         "https://upload.wikimedia.org/wikipedia/commons/3/3e/Carl_Bloch_-_The_Sermon_on_the_Mount.jpg",
-        "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3e/Carl_Bloch_-_The_Sermon_on_the_Mount.jpg/1280px-Carl_Bloch_-_The_Sermon_on_the_Mount.jpg",
       ],
-      caption: "The Sermon on the Mount — Carl Bloch",
+      metQuery: "Transfiguration Christ",
+      caption: "The Transfiguration — Raphael",
     },
     {
       urls: [
+        "https://images.metmuseum.org/CRDImages/ep/original/DP-19433-001.jpg",
         "https://upload.wikimedia.org/wikipedia/commons/8/88/Heinrich_Hofmann_-_Christ_in_Gethsemane.jpg",
-        "https://upload.wikimedia.org/wikipedia/commons/thumb/8/88/Heinrich_Hofmann_-_Christ_in_Gethsemane.jpg/960px-Heinrich_Hofmann_-_Christ_in_Gethsemane.jpg",
       ],
-      caption: "Christ in Gethsemane — Heinrich Hofmann",
+      metQuery: "Christ",
+      caption: "Christ in Gethsemane",
     },
     {
       urls: [
+        "https://images.metmuseum.org/CRDImages/rl/original/sf-rlc-1975-1-2475.JPG",
         "https://upload.wikimedia.org/wikipedia/commons/4/4a/Carl_Bloch_-_Jesus_Healing_the_Sick_at_Bethesda.jpg",
-        "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4a/Carl_Bloch_-_Jesus_Healing_the_Sick_at_Bethesda.jpg/1280px-Carl_Bloch_-_Jesus_Healing_the_Sick_at_Bethesda.jpg",
       ],
-      caption: "Healing the Sick at Bethesda — Carl Bloch",
+      metQuery: "Sermon on the Mount",
+      caption: "Healing & Ministry",
     },
     {
       urls: [
+        "https://upload.wikimedia.org/wikipedia/commons/4/4f/Johannes_%28Jan%29_Vermeer_-_Christ_in_the_House_of_Martha_and_Mary_-_Google_Art_Project.jpg",
         "https://upload.wikimedia.org/wikipedia/commons/5/59/Christ_and_the_Rich_Young_Ruler_by_Heinrich_Hofmann.jpg",
-        "https://upload.wikimedia.org/wikipedia/commons/thumb/5/59/Christ_and_the_Rich_Young_Ruler_by_Heinrich_Hofmann.jpg/1280px-Christ_and_the_Rich_Young_Ruler_by_Heinrich_Hofmann.jpg",
       ],
-      caption: "Christ and the Rich Young Ruler — Heinrich Hofmann",
-    },
-    {
-      urls: [
-        "https://upload.wikimedia.org/wikipedia/commons/f/f1/Carl_Bloch_-_Christ_Consoling.jpg",
-        "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f1/Carl_Bloch_-_Christ_Consoling.jpg/960px-Carl_Bloch_-_Christ_Consoling.jpg",
-      ],
-      caption: "Christ Consoling — Carl Bloch",
+      metQuery: "Christ Martha Mary",
+      caption: "Christ in the House of Martha and Mary",
     },
   ];
+
+  async function fetchMetOriginalImage(query) {
+    try {
+      const res = await fetch(
+        `https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=${encodeURIComponent(query)}`
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      const id = data.objectIDs && data.objectIDs[0];
+      if (!id) return null;
+
+      const objRes = await fetch(
+        `https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`
+      );
+      if (!objRes.ok) return null;
+      const obj = await objRes.json();
+      return obj.primaryImage || null;
+    } catch {
+      return null;
+    }
+  }
 
   const thing1Input = document.getElementById("thing1");
   const thing2Input = document.getElementById("thing2");
@@ -117,19 +136,32 @@
     return canvas.toDataURL("image/png");
   }
 
-  function loadImageWithFallback(img, candidates, fallbackCaption) {
+  function loadImageWithFallback(img, item, localSrc) {
+    const candidates = [
+      ...(localSrc ? [localSrc] : []),
+      ...(item.urls || []),
+    ];
     let attempt = 0;
-    const fallbackUrl = makeFallbackDataUrl(fallbackCaption, "Transfiguration Light Fallback");
+    let triedMetApi = false;
+    const fallbackUrl = makeFallbackDataUrl(item.caption, "Transfiguration Light Fallback");
 
     img.referrerPolicy = "no-referrer";
 
-    function tryNext() {
+    async function tryNext() {
       if (attempt < candidates.length) {
         img.src = candidates[attempt++];
-      } else {
-        img.onerror = null;
-        img.src = fallbackUrl;
+        return;
       }
+      if (!triedMetApi && item.metQuery) {
+        triedMetApi = true;
+        const metUrl = await fetchMetOriginalImage(item.metQuery);
+        if (metUrl) {
+          img.src = metUrl;
+          return;
+        }
+      }
+      img.onerror = null;
+      img.src = fallbackUrl;
     }
 
     img.onerror = tryNext;
@@ -147,15 +179,13 @@
       if (idx === 0) img.classList.add("active");
       slideshowEl.appendChild(img);
 
-      const localCandidate = LOCAL_IMAGES[idx] ? [LOCAL_IMAGES[idx].src] : [];
-      const candidates = [...localCandidate, ...item.urls];
-      loadImageWithFallback(img, candidates, item.caption);
+      const localSrc = LOCAL_IMAGES[idx] ? LOCAL_IMAGES[idx].src : null;
+      loadImageWithFallback(img, item, localSrc);
 
       slideElements.push(img);
       slideCaptions.push(item.caption);
     });
   }
-
   buildSlides();
 
   function setStatus(text) {
