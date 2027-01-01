@@ -237,11 +237,11 @@
   function getSevenTracks(ttsTexts) {
     return [
       { id: 1, type: "audio", src: AUDIO_FILES[0], label: "prophesied.mp3" },
-      { id: 2, type: "tts", ttsIndex: 0, text: ttsTexts[0] || "", label: "Thing Jesus did 1" },
+      { id: 2, type: "tts", ttsIndex: 0, text: ttsTexts[0] || "", label: ttsTexts[0] || "" },
       { id: 3, type: "audio", src: AUDIO_FILES[1], label: "devils.mp3" },
-      { id: 4, type: "tts", ttsIndex: 1, text: ttsTexts[1] || "", label: "Thing Jesus did 2" },
+      { id: 4, type: "tts", ttsIndex: 1, text: ttsTexts[1] || "", label: ttsTexts[1] || "" },
       { id: 5, type: "audio", src: AUDIO_FILES[2], label: "works.mp3" },
-      { id: 6, type: "tts", ttsIndex: 2, text: ttsTexts[2] || "", label: "Thing Jesus did 3" },
+      { id: 6, type: "tts", ttsIndex: 2, text: ttsTexts[2] || "", label: ttsTexts[2] || "" },
       { id: 7, type: "audio", src: AUDIO_FILES[3], label: "faithful_in_few_things.mp3" },
     ];
   }
