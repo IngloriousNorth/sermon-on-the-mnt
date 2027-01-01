@@ -19,6 +19,11 @@
   // Auto-loaded from CDN. To use a local copy instead, change this URL.
   const SAMJS_CDN = "https://cdn.jsdelivr.net/npm/sam-js@0.1.3/dist/samjs.min.js";
 
+  // YouTube Data API OAuth2 — paste your Google Cloud OAuth 2.0 Web Client ID here.
+  // Create one at https://console.cloud.google.com/ → APIs & Services → Credentials
+  // Enable "YouTube Data API v3". Add your origin (localhost + github.io) to Authorized JavaScript origins.
+  const YOUTUBE_CLIENT_ID = "302182274459-djr06i7vapgnvjihtjul11f2hstu080v.apps.googleusercontent.com"; // e.g. "123456789-xxxx.apps.googleusercontent.com"
+
   const thing1Input = document.getElementById("thing1");
   const thing2Input = document.getElementById("thing2");
   const thing3Input = document.getElementById("thing3");
@@ -38,6 +43,9 @@
   let samReady = false;
   let samLoadPromise = null;
   let SamJsCtor = null;
+  let lastWebmBlob = null;
+  let ytUploadBtn = null;
+  let ytTokenClient = null;
 
   const CANVAS_SIZE = 512;
   const CAPTURE_FPS = 15;
@@ -350,8 +358,8 @@
       try {
         const source = audioCtx.createBufferSource();
         source.buffer = decoded;
+        // Only into the recorder — no live speaker output during generation
         source.connect(audioDest);
-        if (monitorGain) source.connect(monitorGain);
         currentBufferSource = source;
         source.onended = () => {
           if (currentBufferSource === source) currentBufferSource = null;
@@ -512,8 +520,180 @@
     return blob;
   }
 
+  function ensureYtUploadButton() {
+    if (ytUploadBtn) return ytUploadBtn;
+    ytUploadBtn = document.createElement("button");
+    ytUploadBtn.id = "ytUploadBtn";
+    ytUploadBtn.type = "button";
+    ytUploadBtn.textContent = "Upload to YouTube";
+    ytUploadBtn.style.cssText =
+      "display:none;margin:12px auto 0;padding:10px 18px;font-size:15px;" +
+      "cursor:pointer;background:#c00;color:#fff;border:none;border-radius:6px;";
+    // Place under the video preview if possible
+    if (webmPreview && webmPreview.parentNode) {
+      webmPreview.parentNode.insertBefore(ytUploadBtn, webmPreview.nextSibling);
+    } else if (statusEl && statusEl.parentNode) {
+      statusEl.parentNode.appendChild(ytUploadBtn);
+    } else {
+      document.body.appendChild(ytUploadBtn);
+    }
+    ytUploadBtn.addEventListener("click", () => uploadWebmToYouTube());
+    return ytUploadBtn;
+  }
+
+  function showYtUploadButton(show) {
+    const btn = ensureYtUploadButton();
+    btn.style.display = show ? "block" : "none";
+    btn.disabled = false;
+    btn.textContent = "Upload to YouTube";
+  }
+
+  function loadGisScript() {
+    return new Promise((resolve, reject) => {
+      if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+        resolve();
+        return;
+      }
+      const existing = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
+      if (existing) {
+        existing.addEventListener("load", () => resolve());
+        existing.addEventListener("error", () => reject(new Error("GIS load failed")));
+        return;
+      }
+      const s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error("GIS load failed"));
+      document.head.appendChild(s);
+    });
+  }
+
+  async function getYouTubeAccessToken() {
+    if (!YOUTUBE_CLIENT_ID) {
+      throw new Error(
+        "Set YOUTUBE_CLIENT_ID in mnt.js (Google Cloud → Credentials → OAuth 2.0 Web client)."
+      );
+    }
+    await loadGisScript();
+    return new Promise((resolve, reject) => {
+      try {
+        ytTokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: YOUTUBE_CLIENT_ID,
+          scope: "https://www.googleapis.com/auth/youtube.upload",
+          callback: (resp) => {
+            if (resp && resp.access_token) resolve(resp.access_token);
+            else reject(new Error(resp && resp.error ? resp.error : "No access token"));
+          },
+          error_callback: (err) => reject(err || new Error("OAuth error")),
+        });
+        ytTokenClient.requestAccessToken({ prompt: "" });
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  async function uploadWebmToYouTube() {
+    if (!lastWebmBlob || lastWebmBlob.size === 0) {
+      setStatus("No WebM to upload yet.");
+      return;
+    }
+    const btn = ensureYtUploadButton();
+    btn.disabled = true;
+    btn.textContent = "Signing in…";
+    setStatus("YouTube: requesting permission…");
+
+    let accessToken;
+    try {
+      accessToken = await getYouTubeAccessToken();
+    } catch (err) {
+      console.warn(err);
+      setStatus("YouTube sign-in failed: " + (err && err.message ? err.message : err));
+      btn.disabled = false;
+      btn.textContent = "Upload to YouTube";
+      return;
+    }
+
+    btn.textContent = "Uploading…";
+    setStatus("YouTube: uploading WebM…");
+
+    const metadata = {
+      snippet: {
+        title: "Sermon on the Mnt",
+        description: "Generated by Sermon on the Mnt",
+        categoryId: "22",
+      },
+      status: {
+        privacyStatus: "public", // change to "public" or "private" if you prefer
+      },
+    };
+
+    try {
+      // Resumable upload — initiate
+      const initRes = await fetch(
+        "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + accessToken,
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": lastWebmBlob.type || "video/webm",
+            "X-Upload-Content-Length": String(lastWebmBlob.size),
+          },
+          body: JSON.stringify(metadata),
+        }
+      );
+
+      if (!initRes.ok) {
+        const errText = await initRes.text();
+        throw new Error("Init failed (" + initRes.status + "): " + errText.slice(0, 200));
+      }
+
+      const uploadUrl = initRes.headers.get("Location");
+      if (!uploadUrl) throw new Error("No upload URL returned");
+
+      const putRes = await fetch(uploadUrl, {
+        method: "PUT",
+        headers: {
+          Authorization: "Bearer " + accessToken,
+          "Content-Type": lastWebmBlob.type || "video/webm",
+        },
+        body: lastWebmBlob,
+      });
+
+      if (!putRes.ok) {
+        const errText = await putRes.text();
+        throw new Error("Upload failed (" + putRes.status + "): " + errText.slice(0, 200));
+      }
+
+      const result = await putRes.json();
+      const videoId = result && result.id;
+      const url = videoId ? "https://youtu.be/" + videoId : "(uploaded)";
+      setStatus("Uploaded to YouTube: " + url);
+      btn.textContent = "Uploaded ✓";
+      if (videoId) {
+        btn.onclick = () => window.open(url, "_blank");
+        btn.style.cursor = "pointer";
+        btn.disabled = false;
+      }
+    } catch (err) {
+      console.warn(err);
+      setStatus("YouTube upload failed: " + (err && err.message ? err.message : err));
+      btn.disabled = false;
+      btn.textContent = "Upload to YouTube";
+    }
+  }
+
   function putBlobOnVideo(blob) {
-    if (!webmPreview || !blob || blob.size === 0) return;
+    if (!blob || blob.size === 0) return;
+    lastWebmBlob = blob;
+
+    if (!webmPreview) {
+      showYtUploadButton(true);
+      return;
+    }
+
     try {
       webmPreview.pause();
       webmPreview.removeAttribute("src");
@@ -533,12 +713,15 @@
     previewObjectUrl = URL.createObjectURL(blob);
     webmPreview.src = previewObjectUrl;
 
+    showYtUploadButton(true);
+
     let revealed = false;
     const revealAndPlay = () => {
       if (revealed) return;
       revealed = true;
       webmPreview.removeEventListener("canplaythrough", onCanPlayThrough);
       webmPreview.removeEventListener("loadeddata", onLoadedDataFallback);
+      // Only the finished WebM makes sound
       webmPreview.muted = false;
       webmPreview.volume = 1.0;
       webmPreview.style.opacity = "1";
@@ -596,6 +779,8 @@
       mntSermonBtn.textContent = "Buffering...";
     }
     setStatus("Buffering…");
+    showYtUploadButton(false);
+    lastWebmBlob = null;
 
     if (webmPreview) {
       webmPreview.style.display = "none";
@@ -611,11 +796,8 @@
     }
 
     audioDest = audioCtx ? audioCtx.createMediaStreamDestination() : null;
-    if (audioCtx) {
-      monitorGain = audioCtx.createGain();
-      monitorGain.gain.value = 1.0;
-      monitorGain.connect(audioCtx.destination);
-    }
+    // No monitorGain → speakers. Generation is silent; only the finished WebM plays.
+    monitorGain = null;
     if (audioCtx && audioDest) {
       keepAliveOsc = audioCtx.createOscillator();
       const keepAliveGain = audioCtx.createGain();
