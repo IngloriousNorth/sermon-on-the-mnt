@@ -6,7 +6,7 @@
     "audio/faithful_in_few_things.mp3",
   ];
 
-  const SLIDE_INTERVAL_MS = 1200;
+  const SLIDE_INTERVAL_MS = 650;
   const TTS_RATE = 1.2;
 
   const LOCAL_IMAGES = [
@@ -16,7 +16,6 @@
     { src: "images/consoling.jpg", caption: "Christ Consoling" },
   ];
 
- // Direct original images (no /thumb/ URLs) + Met Open Access API fallback
   const JESUS_IMAGES = [
     {
       urls: [
@@ -52,34 +51,15 @@
     },
   ];
 
-  async function fetchMetOriginalImage(query) {
-    try {
-      const res = await fetch(
-        `https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=${encodeURIComponent(query)}`
-      );
-      if (!res.ok) return null;
-      const data = await res.json();
-      const id = data.objectIDs && data.objectIDs[0];
-      if (!id) return null;
-
-      const objRes = await fetch(
-        `https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`
-      );
-      if (!objRes.ok) return null;
-      const obj = await objRes.json();
-      return obj.primaryImage || null;
-    } catch {
-      return null;
-    }
-  }
-
   const thing1Input = document.getElementById("thing1");
   const thing2Input = document.getElementById("thing2");
   const thing3Input = document.getElementById("thing3");
+  const setupPanel = document.getElementById("setupPanel");
+  const slideshowPanel = document.getElementById("slideshowPanel");
   const startBtn = document.getElementById("startBtn");
   const stopBtn = document.getElementById("stopBtn");
   const loopBtn = document.getElementById("loopBtn");
-  const uploadBtn = document.getElementById("uploadBtn");
+  const downloadWebmBtn = document.getElementById("downloadWebmBtn");
   const statusEl = document.getElementById("status");
   const slideshowEl = document.getElementById("slideshow");
   const captionEl = document.getElementById("caption");
@@ -92,13 +72,21 @@
   let slideElements = [];
   let slideCaptions = [];
 
+  // Recording state
+  let recorder = null;
+  let recordedChunks = [];
+  let recordCanvas = null;
+  let recordCtx = null;
+  let recordDrawTimer = null;
+  let audioCtx = null;
+  let audioDest = null;
+
   function makeFallbackDataUrl(title, subtitle) {
     const canvas = document.createElement("canvas");
     canvas.width = 1280;
     canvas.height = 720;
     const ctx = canvas.getContext("2d");
 
-    // Radiant top-left sunlight gradient (Transfiguration style)
     const grad = ctx.createRadialGradient(0, 0, 20, 0, 0, 1280);
     grad.addColorStop(0, "#ffffff");
     grad.addColorStop(0.22, "#fff5c8");
@@ -107,7 +95,6 @@
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 1280, 720);
 
-    // Subtle sunbeams from top-left
     ctx.save();
     ctx.fillStyle = "rgba(255, 255, 240, 0.45)";
     for (let i = 0; i < 5; i++) {
@@ -134,6 +121,27 @@
     ctx.fillText(subtitle, 640, 395);
 
     return canvas.toDataURL("image/png");
+  }
+
+  async function fetchMetOriginalImage(query) {
+    try {
+      const res = await fetch(
+        `https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=${encodeURIComponent(query)}`
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      const id = data.objectIDs && data.objectIDs[0];
+      if (!id) return null;
+
+      const objRes = await fetch(
+        `https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`
+      );
+      if (!objRes.ok) return null;
+      const obj = await objRes.json();
+      return obj.primaryImage || null;
+    } catch {
+      return null;
+    }
   }
 
   function loadImageWithFallback(img, item, localSrc) {
@@ -186,10 +194,35 @@
       slideCaptions.push(item.caption);
     });
   }
+
   buildSlides();
 
   function setStatus(text) {
     statusEl.textContent = text;
+  }
+
+  async function enterFullscreenSlideshow() {
+    setupPanel.style.display = "none";
+    slideshowPanel.classList.add("fullscreen");
+    if (slideshowPanel.requestFullscreen && !document.fullscreenElement) {
+      try {
+        await slideshowPanel.requestFullscreen();
+      } catch {
+        // Fixed fullscreen overlay still covers the viewport
+      }
+    }
+  }
+
+  async function exitFullscreenSlideshow() {
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // Ignore
+      }
+    }
+    slideshowPanel.classList.remove("fullscreen");
+    setupPanel.style.display = "block";
   }
 
   function showSlide(index, overrideCaption) {
@@ -215,12 +248,129 @@
     }
   }
 
+  function drawFrameToRecordCanvas() {
+    if (!recordCtx || !recordCanvas) return;
+    const w = recordCanvas.width;
+    const h = recordCanvas.height;
+
+    recordCtx.fillStyle = "#fffdf7";
+    recordCtx.fillRect(0, 0, w, h);
+
+    const activeImg = slideElements[currentSlide];
+    if (activeImg && activeImg.complete && activeImg.naturalWidth > 0) {
+      try {
+        recordCtx.drawImage(activeImg, 0, 0, w, h);
+      } catch {
+        // Ignore tainted external images during recording
+      }
+    }
+
+    const sun = recordCtx.createRadialGradient(0, 0, 10, 0, 0, w * 0.7);
+    sun.addColorStop(0, "rgba(255, 255, 245, 0.9)");
+    sun.addColorStop(0.3, "rgba(255, 240, 185, 0.4)");
+    sun.addColorStop(1, "rgba(255, 255, 255, 0)");
+    recordCtx.fillStyle = sun;
+    recordCtx.fillRect(0, 0, w, h);
+
+    recordCtx.font = "44px Georgia, serif";
+    recordCtx.fillStyle = "#ffffff";
+    recordCtx.shadowColor = "rgba(0,0,0,0.45)";
+    recordCtx.shadowBlur = 12;
+    recordCtx.fillText("Sermon on the Mnt", 32, 66);
+    recordCtx.shadowBlur = 0;
+
+    recordCtx.fillStyle = "rgba(255, 252, 244, 0.92)";
+    recordCtx.fillRect(0, h - 68, w, 68);
+    recordCtx.font = "26px Georgia, serif";
+    recordCtx.fillStyle = "#3a2e1b";
+    recordCtx.textAlign = "center";
+    recordCtx.fillText(captionEl.textContent || "", w / 2, h - 25);
+    recordCtx.textAlign = "start";
+  }
+
+  function startRecording() {
+    if (typeof MediaRecorder === "undefined") return;
+
+    recordCanvas = document.createElement("canvas");
+    recordCanvas.width = 1280;
+    recordCanvas.height = 720;
+    recordCtx = recordCanvas.getContext("2d");
+
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    audioCtx = AudioContextClass ? new AudioContextClass() : null;
+    audioDest = audioCtx ? audioCtx.createMediaStreamDestination() : null;
+
+    const tracks = [...recordCanvas.captureStream(30).getVideoTracks()];
+    if (audioDest) {
+      tracks.push(...audioDest.stream.getAudioTracks());
+    }
+    const stream = new MediaStream(tracks);
+
+    const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
+      ? "video/webm;codecs=vp9,opus"
+      : "video/webm";
+
+    recordedChunks = [];
+    recorder = new MediaRecorder(stream, { mimeType });
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+    };
+    recorder.start(250);
+
+    drawFrameToRecordCanvas();
+    recordDrawTimer = setInterval(drawFrameToRecordCanvas, 100);
+  }
+
+  function stopRecordingAndDownload() {
+    return new Promise((resolve) => {
+      if (recordDrawTimer) {
+        clearInterval(recordDrawTimer);
+        recordDrawTimer = null;
+      }
+      if (!recorder || recorder.state === "inactive") {
+        recorder = null;
+        return resolve();
+      }
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunks, { type: "video/webm" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "sermon-on-the-mnt.webm";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+
+        recorder = null;
+        recordedChunks = [];
+        if (audioCtx) {
+          audioCtx.close().catch(() => {});
+          audioCtx = null;
+          audioDest = null;
+        }
+        resolve();
+      };
+      recorder.stop();
+    });
+  }
+
   function playAudio(src) {
     return new Promise((resolve) => {
       if (!isPlaying) return resolve();
       const audio = new Audio(src);
+      audio.crossOrigin = "anonymous";
       currentAudio = audio;
       setStatus(`Playing ${src}...`);
+
+      if (audioCtx && audioDest) {
+        try {
+          if (audioCtx.state === "suspended") audioCtx.resume();
+          const source = audioCtx.createMediaElementSource(audio);
+          source.connect(audioDest);
+          source.connect(audioCtx.destination);
+        } catch {
+          // Fallback to normal element playback
+        }
+      }
 
       const done = () => {
         currentAudio = null;
@@ -242,6 +392,7 @@
       }
       setStatus(`Speaking: "${cleaned}"`);
       captionEl.textContent = cleaned;
+      drawFrameToRecordCanvas();
 
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(cleaned);
@@ -252,8 +403,10 @@
     });
   }
 
-  async function runSequence() {
+  async function runSequence({ recordOnce = false } = {}) {
     isPlaying = true;
+    await enterFullscreenSlideshow();
+    if (recordOnce) startRecording();
     startSlideshow();
 
     do {
@@ -272,17 +425,35 @@
 
       if (!isPlaying) break;
       await playAudio(AUDIO_FILES[3]);
-    } while (isPlaying && loopEnabled);
+    } while (isPlaying && loopEnabled && !recordOnce);
+
+    if (recordOnce) {
+      isPlaying = false;
+      stopSlideshow();
+      setStatus("Saving sermon-on-the-mnt.webm...");
+      await stopRecordingAndDownload();
+      await exitFullscreenSlideshow();
+      setStatus("Downloaded sermon-on-the-mnt.webm");
+      return;
+    }
 
     if (isPlaying) {
-      stopAll();
+      await stopAll();
       setStatus("Finished playing Sermon on the Mnt.");
     }
   }
 
-  function stopAll() {
+  async function stopAll() {
     isPlaying = false;
     stopSlideshow();
+    if (recordDrawTimer) {
+      clearInterval(recordDrawTimer);
+      recordDrawTimer = null;
+    }
+    if (recorder && recorder.state !== "inactive") {
+      try { recorder.stop(); } catch {}
+    }
+    recorder = null;
     if (currentAudio) {
       currentAudio.pause();
       currentAudio.currentTime = 0;
@@ -291,27 +462,42 @@
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    await exitFullscreenSlideshow();
     setStatus("Stopped.");
   }
 
-  startBtn.addEventListener("click", () => {
-    stopAll();
-    runSequence();
+  startBtn.addEventListener("click", async () => {
+    await stopAll();
+    runSequence({ recordOnce: false });
   });
 
-  stopBtn.addEventListener("click", stopAll);
+  stopBtn.addEventListener("click", () => {
+    stopAll();
+  });
 
   loopBtn.addEventListener("click", () => {
     loopEnabled = !loopEnabled;
     loopBtn.textContent = `Loop: ${loopEnabled ? "ON" : "OFF"}`;
   });
 
-  uploadBtn.addEventListener("click", () => {
-    const message =
-      "To upload directly to YouTube, export/record your sermon slideshow as an .mp4/.webm video.\n\n" +
-      "Click OK to open YouTube Studio Upload.";
-    if (confirm(message)) {
-      window.open("https://studio.youtube.com/channel/upload", "_blank", "noopener");
+  downloadWebmBtn.addEventListener("click", async () => {
+    if (recorder && recorder.state === "recording") {
+      isPlaying = false;
+      stopSlideshow();
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio = null;
+      }
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      await stopRecordingAndDownload();
+      await exitFullscreenSlideshow();
+      setStatus("Downloaded sermon-on-the-mnt.webm");
+      return;
     }
+
+    await stopAll();
+    runSequence({ recordOnce: true });
   });
 })();

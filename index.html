@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sermon on the Mnt — Transfiguration</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Aria&display=swap" rel="stylesheet" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -20,7 +23,6 @@
       position: relative;
       overflow-x: hidden;
     }
-    /* Soft sunbeams radiating from the top-left corner */
     body::before {
       content: "";
       position: fixed;
@@ -43,18 +45,9 @@
         );
       filter: blur(14px);
     }
-    h1, .panel {
+    .panel {
       position: relative;
       z-index: 1;
-    }
-    h1 {
-      font-size: 1.9rem;
-      letter-spacing: 0.05em;
-      margin-bottom: 16px;
-      color: #6b4f1d;
-      text-shadow: 0 1px 12px rgba(255, 244, 196, 0.95);
-    }
-    .panel {
       width: 100%;
       max-width: 720px;
       background: rgba(255, 254, 250, 0.84);
@@ -105,13 +98,35 @@
     #startBtn { background: #e8be5a; color: #2f240e; }
     #stopBtn { background: #dfd6c3; color: #3a3122; }
     #loopBtn { background: #d6e5d8; color: #23422b; }
-    #uploadBtn { background: #c4302b; color: #ffffff; margin-left: auto; }
+    .stage-controls #downloadWebmBtn,
+    .stage-controls #loopBtn {
+      margin-left: 0;
+    }
+    #downloadWebmBtn { background: #3b6e8c; color: #ffffff; margin-left: auto; }
+
+    /* Hidden until Play Slideshow is pressed */
+    #slideshowPanel {
+      display: none;
+    }
+    #slideshowPanel.fullscreen {
+      display: block;
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      max-width: none;
+      margin: 0;
+      padding: 0;
+      border: none;
+      border-radius: 0;
+      background: #fffdf7;
+      z-index: 999;
+    }
     .stage {
       position: relative;
       width: 100%;
-      aspect-ratio: 16 / 9;
+      height: 100%;
       background: #fffdf7;
-      border-radius: 8px;
       overflow: hidden;
       display: flex;
       align-items: center;
@@ -128,7 +143,6 @@
       transition: opacity 0.15s ease-in-out;
     }
     .stage img.active { opacity: 1; }
-    /* Sunlight flare locked to top-left of the slideshow */
     .stage::after {
       content: "";
       position: absolute;
@@ -138,17 +152,41 @@
       background:
         radial-gradient(circle at 0% 0%, rgba(255, 255, 245, 0.92) 0%, rgba(255, 240, 185, 0.45) 24%, rgba(255, 252, 242, 0.08) 58%, rgba(255, 255, 255, 0.18) 100%);
     }
+    .stage-title {
+      position: absolute;
+      top: 24px;
+      left: 28px;
+      z-index: 3;
+      font-family: "Aria", Georgia, serif;
+      font-size: clamp(1.8rem, 4vw, 3.2rem);
+      font-weight: 400;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+      text-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+    }
+    .stage-controls {
+      position: absolute;
+      top: 24px;
+      right: 28px;
+      z-index: 4;
+      display: flex;
+      gap: 10px;
+    }
+    .stage-controls #downloadWebmBtn {
+      margin-left: 0;
+    }
     .caption {
       position: absolute;
       bottom: 0;
       left: 0;
       right: 0;
-      padding: 14px 18px;
-      background: linear-gradient(transparent, rgba(255, 252, 244, 0.92));
+      padding: 18px 24px;
+      background: linear-gradient(transparent, rgba(255, 252, 244, 0.94));
       color: #3a2e1b;
-      font-size: 1.05rem;
+      font-size: 1.2rem;
       text-align: center;
-      z-index: 2;
+      z-index: 3;
     }
     #status {
       margin-top: 10px;
@@ -159,30 +197,31 @@
   </style>
 </head>
 <body>
-  <h1>Sermon on the Mnt</h1>
-
-  <div class="panel inputs">
+  <div class="panel inputs" id="setupPanel">
     <label for="thing1">After prophesied.mp3</label>
-    <input id="thing1" type="text" placeholder="Thing Jesus did." />
+    <input id="thing1" type="text" placeholder="Thing 1." />
 
     <label for="thing2">After devils.mp3</label>
-    <input id="thing2" type="text" placeholder="Thing Jesus did." />
+    <input id="thing2" type="text" placeholder="Thing 2." />
 
     <label for="thing3">After works.mp3</label>
-    <input id="thing3" type="text" placeholder="Thing Jesus did." />
+    <input id="thing3" type="text" placeholder="Thing 3." />
 
     <div class="controls">
-      <button id="startBtn">Play Sermon &amp; Slideshow</button>
-      <button id="stopBtn">Stop</button>
-      <button id="loopBtn">Loop: ON</button>
-      <button id="uploadBtn">Upload to YouTube</button>
+      <button id="startBtn">Play Slideshow</button>
     </div>
-    <div id="status">Ready. Enter three things Jesus did and press Play.</div>
+    <div id="status">Ready. Enter three things Jesus did to help and press Play Slideshow.</div>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="slideshowPanel">
     <div class="stage" id="slideshow">
-      <div class="caption" style="color :white;" id="caption">Sermon on the Mnt</div>
+      <div class="stage-title">Sermon on the Mnt</div>
+      <div class="stage-controls">
+        <button id="loopBtn">Loop: ON</button>
+        <button id="stopBtn">Stop</button>
+        <button id="downloadWebmBtn">Download WebM</button>
+      </div>
+      <div class="caption" id="caption">Sermon on the Mnt</div>
     </div>
   </div>
 
