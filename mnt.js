@@ -13,8 +13,11 @@
     "arthur", "george", "ryan", "aaron", "jorge", "male",
   ];
 
-  // Background image (place jesus-bg.jpg next to this file)
-  const BG_IMAGE_SRC = "jesus-bg.jpg";
+  const BG_IMAGE_SRC = "img/jesus-bg.jpg";
+
+  // sam-js (1982 SAM robot voice) — one small library, returns real PCM for the WebM.
+  // Auto-loaded from CDN. To use a local copy instead, change this URL.
+  const SAMJS_CDN = "https://cdn.jsdelivr.net/npm/sam-js@0.1.3/dist/samjs.min.js";
 
   const thing1Input = document.getElementById("thing1");
   const thing2Input = document.getElementById("thing2");
@@ -32,10 +35,13 @@
   let cachedMaleVoice = null;
   let activeUtterance = null;
   let trackTimer = null;
+  let samReady = false;
+  let samLoadPromise = null;
+  let SamJsCtor = null;
 
-  // Low resolution for Chromebook (still square)
   const CANVAS_SIZE = 512;
   const CAPTURE_FPS = 15;
+  const SAM_SAMPLE_RATE = 22050;
 
   let audioCtx = null;
   let audioDest = null;
@@ -53,7 +59,6 @@
   let bgImage = null;
   let bgImageReady = false;
 
-  // Preload background
   (function loadBg() {
     const img = new Image();
     img.onload = () => {
@@ -68,7 +73,6 @@
     img.src = BG_IMAGE_SRC;
   })();
 
-  // Hide video until finished WebM is buffered
   if (webmPreview) {
     webmPreview.style.opacity = "0";
     webmPreview.style.transition = "opacity 0.9s ease";
@@ -111,6 +115,66 @@
     });
   }
 
+  function ensureSam() {
+    if (samReady && SamJsCtor) return Promise.resolve(true);
+    if (samLoadPromise) return samLoadPromise;
+
+    samLoadPromise = new Promise((resolve) => {
+      if (typeof window.SamJs === "function") {
+        SamJsCtor = window.SamJs;
+        samReady = true;
+        resolve(true);
+        return;
+      }
+
+      const s = document.createElement("script");
+      s.src = SAMJS_CDN;
+      s.async = true;
+      s.onload = () => {
+        SamJsCtor = window.SamJs || null;
+        if (!SamJsCtor && window.samjs) SamJsCtor = window.samjs;
+        samReady = !!SamJsCtor;
+        if (!samReady) console.warn("sam-js loaded but SamJs constructor not found");
+        resolve(samReady);
+      };
+      s.onerror = () => {
+        console.warn("Failed to load sam-js from CDN");
+        resolve(false);
+      };
+      document.head.appendChild(s);
+      setTimeout(() => {
+        if (!samReady) resolve(false);
+      }, 5000);
+    });
+
+    return samLoadPromise;
+  }
+
+  // sam-js 8-bit unsigned PCM → AudioBuffer
+  function samTextToAudioBuffer(ctx, text) {
+    if (!SamJsCtor || !ctx || !text) return null;
+    try {
+      const sam = new SamJsCtor({
+        pitch: 58,
+        speed: 72,
+        throat: 128,
+        mouth: 128,
+      });
+      const rawU8 = sam.buf8(text);
+      if (!rawU8 || !rawU8.length) return null;
+
+      const buffer = ctx.createBuffer(1, rawU8.length, SAM_SAMPLE_RATE);
+      const ch = buffer.getChannelData(0);
+      for (let i = 0; i < rawU8.length; i++) {
+        ch[i] = (rawU8[i] - 128) / 128;
+      }
+      return buffer;
+    } catch (err) {
+      console.warn("sam-js synthesis failed:", err);
+      return null;
+    }
+  }
+
   async function fetchArrayBuffer(src) {
     try {
       const res = await fetch(src, { cache: "no-store" });
@@ -121,48 +185,12 @@
     }
   }
 
-  // Fetch real TTS audio (MP3) so it can be mixed into the WebM.
-  // Google Translate TTS is blocked by CORS, so we try a few public CORS proxies.
-  async function fetchTtsArrayBuffer(text) {
-    const cleaned = (text || "").trim().slice(0, 180);
-    if (!cleaned) return null;
-
-    const googleUrl =
-      "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q=" +
-      encodeURIComponent(cleaned);
-
-    const candidates = [
-      // Direct (rarely works)
-      googleUrl,
-      // Public CORS proxies
-      "https://corsproxy.io/?" + encodeURIComponent(googleUrl),
-      "https://api.allorigins.win/raw?url=" + encodeURIComponent(googleUrl),
-      "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(googleUrl),
-    ];
-
-    for (const url of candidates) {
-      try {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) continue;
-        const buf = await res.arrayBuffer();
-        // Valid Google TTS MP3s are usually > 1 KB
-        if (buf && buf.byteLength > 800) return buf;
-      } catch {
-        // try next
-      }
-    }
-    console.warn("All TTS fetch attempts failed for:", cleaned.slice(0, 40));
-    return null;
-  }
-
-  // Decode local MP3s + TTS audio so both go into the WebM.
   async function decodeAllAudio(ctx, token, ttsTexts) {
     const map = new Map();
     const total = AUDIO_FILES.length + ttsTexts.length;
     let doneCount = 0;
     setStatus(`Buffering... (0/${total})`);
 
-    // 1) Local MP3s
     await Promise.all(
       AUDIO_FILES.map(async (src) => {
         const raw = await fetchArrayBuffer(src);
@@ -180,7 +208,7 @@
       })
     );
 
-    // 2) TTS phrases → real audio buffers for the WebM
+    const samOk = await ensureSam();
     for (let i = 0; i < ttsTexts.length; i++) {
       const key = `tts:${i}`;
       const text = ttsTexts[i];
@@ -188,21 +216,11 @@
       if (token === runToken && isBuffering) {
         setStatus(`Buffering TTS... (${doneCount}/${total})`);
       }
-      if (!text || !ctx) {
+      if (!text || !ctx || !samOk) {
         map.set(key, null);
         continue;
       }
-      const raw = await fetchTtsArrayBuffer(text);
-      if (!raw) {
-        map.set(key, null);
-        continue;
-      }
-      try {
-        const decoded = await ctx.decodeAudioData(raw.slice(0));
-        map.set(key, decoded);
-      } catch {
-        map.set(key, null);
-      }
+      map.set(key, samTextToAudioBuffer(ctx, text));
     }
 
     return { map };
@@ -220,32 +238,27 @@
     ];
   }
 
-  // Original lightning
   function drawLightningBolt(ctx, startX, startY, endX, endY, seed, intensity = 1) {
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-
     ctx.strokeStyle = `rgba(255, 240, 180, ${0.35 * intensity})`;
     ctx.shadowColor = "#ffe08a";
     ctx.shadowBlur = 48;
     ctx.lineWidth = 14;
     pathBolt(ctx, startX, startY, endX, endY, seed, 1.4);
     ctx.stroke();
-
     ctx.strokeStyle = "#fffef0";
     ctx.shadowColor = "#ffd86b";
     ctx.shadowBlur = 18;
     ctx.lineWidth = 5;
     pathBolt(ctx, startX, startY, endX, endY, seed, 1);
     ctx.stroke();
-
     ctx.strokeStyle = "#ffffff";
     ctx.shadowBlur = 6;
     ctx.lineWidth = 2;
     pathBolt(ctx, startX, startY, endX, endY, seed, 0.7);
     ctx.stroke();
-
     ctx.restore();
   }
 
@@ -280,7 +293,6 @@
       const x = (size - w) / 2;
       const y = (size - h) / 2;
       ctx.drawImage(img, x, y, w, h);
-
       const vig = ctx.createRadialGradient(
         size * 0.5, size * 0.4, size * 0.2,
         size * 0.5, size * 0.5, size * 0.85
@@ -299,14 +311,11 @@
       ctx.fillRect(0, 0, size, size);
     }
 
-    // Original lightning positions (on top of image)
     if (isStriking) {
       const boltSeed = Math.floor(nowMs / 1800);
       const intensity = 1 - strikeCycle / 280;
-
       drawLightningBolt(ctx, size * 0.12, -20, size * 0.48, size * 0.36, boltSeed, intensity);
       drawLightningBolt(ctx, size * 0.88, -10, size * 0.58, size * 0.34, boltSeed + 5, intensity * 0.9);
-
       if (boltSeed % 2 === 0) {
         drawLightningBolt(ctx, size * 0.55, size * 0.08, size * 0.72, size * 0.42, boltSeed + 11, intensity * 0.65);
       }
@@ -325,7 +334,6 @@
     ctx.fillText("Sermon on the Mnt", 18, 40);
     ctx.shadowBlur = 0;
 
-    // Caption never shows the spoken TTS text
     ctx.fillStyle = "rgba(255, 252, 244, 0.92)";
     ctx.fillRect(0, size - 56, size, 56);
     ctx.font = "18px Georgia, serif";
@@ -360,13 +368,11 @@
   function recordAudioTrack(src, bufferMap, token) {
     return new Promise(async (resolve) => {
       if (!isPlaying || token !== runToken) return resolve();
-
       const decoded = bufferMap && bufferMap.get(src);
       if (decoded) {
         await playBuffer(decoded, token);
         return resolve();
       }
-
       trackTimer = setTimeout(() => {
         trackTimer = null;
         resolve();
@@ -374,8 +380,6 @@
     });
   }
 
-  // Prefer real TTS audio that was fetched into bufferMap (this goes into the WebM).
-  // Fall back to browser speechSynthesis (live only) if the fetch failed.
   function recordTtsTrack(ttsIndex, text, bufferMap, token) {
     return new Promise(async (resolve) => {
       if (!isPlaying || token !== runToken) return resolve();
@@ -389,7 +393,6 @@
         return resolve();
       }
 
-      // Fallback: live browser TTS only (not in WebM)
       const cleaned = (text || "").trim();
       if (!cleaned) return resolve();
 
@@ -406,7 +409,6 @@
 
       let settled = false;
       const estimatedMs = Math.min(12000, Math.max(1800, (cleaned.length * 85) / TTS_RATE));
-
       const finish = () => {
         if (settled) return;
         settled = true;
@@ -417,16 +419,13 @@
         if (activeUtterance === utterance) activeUtterance = null;
         resolve();
       };
-
       trackTimer = setTimeout(finish, estimatedMs);
-
       const utterance = new SpeechSynthesisUtterance(cleaned);
       activeUtterance = utterance;
 
       try {
         if (window.speechSynthesis.paused) window.speechSynthesis.resume();
         window.speechSynthesis.cancel();
-
         const voice = cachedMaleVoice || pickMaleVoice();
         if (voice) {
           utterance.voice = voice;
@@ -439,7 +438,6 @@
         utterance.volume = 1.0;
         utterance.onend = finish;
         utterance.onerror = () => finish();
-
         setTimeout(() => {
           if (!isPlaying || token !== runToken || settled) return;
           try {
@@ -468,7 +466,6 @@
     isPlaying = false;
     isBuffering = false;
     activeUtterance = null;
-
     if (trackTimer) {
       clearTimeout(trackTimer);
       trackTimer = null;
@@ -488,7 +485,6 @@
 
   async function finalizeRecording() {
     let blob = new Blob([], { type: "video/webm" });
-
     if (activeRecorder && activeRecorder.state !== "inactive") {
       try {
         activeRecorder.requestData();
@@ -500,11 +496,9 @@
         blob = await recorderStoppedPromise;
       } catch {}
     }
-
     activeRecorder = null;
     recorderStoppedPromise = null;
     recordedChunks = null;
-
     if (keepAliveOsc) {
       try { keepAliveOsc.stop(); } catch {}
       keepAliveOsc = null;
@@ -515,33 +509,27 @@
       audioDest = null;
       monitorGain = null;
     }
-
     return blob;
   }
 
-  // Finished WebM: hidden + silent until fully buffered, then fade in with volume.
   function putBlobOnVideo(blob) {
     if (!webmPreview || !blob || blob.size === 0) return;
-
     try {
       webmPreview.pause();
       webmPreview.removeAttribute("src");
       webmPreview.srcObject = null;
       webmPreview.load();
     } catch {}
-
     if (previewObjectUrl) {
       URL.revokeObjectURL(previewObjectUrl);
       previewObjectUrl = null;
     }
-
     webmPreview.style.display = "block";
     webmPreview.style.opacity = "0";
     webmPreview.muted = true;
     webmPreview.volume = 1.0;
     webmPreview.controls = true;
     webmPreview.preload = "auto";
-
     previewObjectUrl = URL.createObjectURL(blob);
     webmPreview.src = previewObjectUrl;
 
@@ -549,27 +537,21 @@
     const revealAndPlay = () => {
       if (revealed) return;
       revealed = true;
-
       webmPreview.removeEventListener("canplaythrough", onCanPlayThrough);
       webmPreview.removeEventListener("loadeddata", onLoadedDataFallback);
-
       webmPreview.muted = false;
       webmPreview.volume = 1.0;
       webmPreview.style.opacity = "1";
-
       webmPreview.play().catch(() => {});
     };
-
     const onCanPlayThrough = () => revealAndPlay();
     const onLoadedDataFallback = () => {
       setTimeout(() => {
         if (!revealed && webmPreview.readyState >= 3) revealAndPlay();
       }, 400);
     };
-
     webmPreview.addEventListener("canplaythrough", onCanPlayThrough);
     webmPreview.addEventListener("loadeddata", onLoadedDataFallback);
-
     if (webmPreview.readyState >= 4) revealAndPlay();
   }
 
@@ -580,16 +562,13 @@
       mntSermonBtn.disabled = true;
       mntSermonBtn.textContent = "Saving...";
     }
-
     const blob = await finalizeRecording();
     putBlobOnVideo(blob);
-
     if (blob && blob.size > 0) {
       setStatus(`WebM ready (${blob.size} bytes). Fades in when buffered. Right-click to save.`);
     } else {
       setStatus("Stopped (no WebM data captured).");
     }
-
     if (mntSermonBtn) {
       mntSermonBtn.disabled = false;
       mntSermonBtn.textContent = "Mnt Sermon";
@@ -599,7 +578,6 @@
   async function generateSquareWebm() {
     runToken++;
     cleanupRecordingState();
-
     if (activeRecorder || recorderStoppedPromise) {
       await finalizeRecording();
     }
@@ -633,13 +611,11 @@
     }
 
     audioDest = audioCtx ? audioCtx.createMediaStreamDestination() : null;
-
     if (audioCtx) {
       monitorGain = audioCtx.createGain();
       monitorGain.gain.value = 1.0;
       monitorGain.connect(audioCtx.destination);
     }
-
     if (audioCtx && audioDest) {
       keepAliveOsc = audioCtx.createOscillator();
       const keepAliveGain = audioCtx.createGain();
@@ -713,10 +689,8 @@
       const tracks = getSevenTracks(ttsTexts);
       for (const track of tracks) {
         if (!isPlaying || token !== runToken) break;
-
         currentCaption = track.label;
         setStatus(`Recording ${track.id}/7: ${track.label}`);
-
         if (track.type === "audio") {
           await recordAudioTrack(track.src, bufferMap, token);
         } else if (track.type === "tts") {
@@ -758,6 +732,7 @@
 
   if (mntSermonBtn) {
     ensureVoicesReady();
+    ensureSam();
     mntSermonBtn.addEventListener("click", () => {
       if (isPlaying || isBuffering) {
         stopAndDownload();
