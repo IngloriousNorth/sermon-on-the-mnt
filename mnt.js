@@ -6,7 +6,7 @@
     "audio/faithful_in_few_things.mp3",
   ];
 
-  const SLIDE_INTERVAL_MS = 650;
+  const SLIDE_INTERVAL_MS = 1200;
   const TTS_RATE = 1.2;
 
   const LOCAL_IMAGES = [
