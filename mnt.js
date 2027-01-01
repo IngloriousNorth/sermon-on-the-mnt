@@ -8,35 +8,34 @@
 
   const SLIDE_INTERVAL_MS = 2500;
   const TTS_RATE = 1.2;
+  const IMAGE_TIMEOUT_MS = 3500;
 
+  // Full-resolution Renaissance works (no /thumb/ URLs)
   const IMAGE_SOURCES = [
     {
       urls: [
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Raffaello_-_Transfiguration_-_Google_Art_Project.jpg",
         "https://upload.wikimedia.org/wikipedia/commons/5/51/Transfiguration_Raphael.jpg",
-        "https://upload.wikimedia.org/wikipedia/commons/3/3e/Carl_Bloch_-_The_Sermon_on_the_Mount.jpg",
       ],
       caption: "The Transfiguration — Raphael",
     },
     {
       urls: [
-        "https://images.metmuseum.org/CRDImages/ep/original/DP-19433-001.jpg",
-        "https://upload.wikimedia.org/wikipedia/commons/8/88/Heinrich_Hofmann_-_Christ_in_Gethsemane.jpg",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Leonardo_da_Vinci_-_The_Last_Supper_high_res.jpg",
       ],
-      caption: "Christ in Gethsemane",
+      caption: "The Last Supper — Leonardo da Vinci",
     },
     {
       urls: [
-        "https://images.metmuseum.org/CRDImages/rl/original/sf-rlc-1975-1-2475.JPG",
-        "https://upload.wikimedia.org/wikipedia/commons/4/4a/Carl_Bloch_-_Jesus_Healing_the_Sick_at_Bethesda.jpg",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Fra_Angelico_-_The_Transfiguration_-_WGA00462.jpg",
       ],
-      caption: "Healing & Ministry",
+      caption: "The Transfiguration — Fra Angelico",
     },
     {
       urls: [
-        "https://upload.wikimedia.org/wikipedia/commons/4/4f/Johannes_%28Jan%29_Vermeer_-_Christ_in_the_House_of_Martha_and_Mary_-_Google_Art_Project.jpg",
-        "https://upload.wikimedia.org/wikipedia/commons/5/59/Christ_and_the_Rich_Young_Ruler_by_Heinrich_Hofmann.jpg",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Giovanni_Bellini_-_Transfiguration_of_Christ_-_Google_Art_Project.jpg",
       ],
-      caption: "Christ in the House of Martha and Mary",
+      caption: "Transfiguration of Christ — Giovanni Bellini",
     },
   ];
 
@@ -70,35 +69,46 @@
     ];
   }
 
-  function loadImageWithFallback(item) {
+  function loadImageWithTimeout(item, timeoutMs = IMAGE_TIMEOUT_MS) {
     return new Promise((resolve) => {
       if (window.location.protocol === "file:") return resolve(null);
       const urls = item.urls || [];
       let i = 0;
+      let settled = false;
 
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.referrerPolicy = "no-referrer";
 
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+
+      const timer = setTimeout(() => finish(null), timeoutMs);
+
       const tryNext = () => {
-        if (i >= urls.length) return resolve(null);
+        if (settled) return;
+        if (i >= urls.length) return finish(null);
         img.src = urls[i++];
       };
 
-      img.onload = () => resolve(img);
+      img.onload = () => finish(img);
       img.onerror = tryNext;
       tryNext();
     });
   }
 
-  async function preloadPictures() {
-    const results = await Promise.all(
-      IMAGE_SOURCES.map(async (item) => ({
-        img: await loadImageWithFallback(item),
-        caption: item.caption,
-      }))
-    );
-    return results;
+  function startNonBlockingPictureLoad(pictures) {
+    IMAGE_SOURCES.forEach((item, idx) => {
+      loadImageWithTimeout(item).then((img) => {
+        if (img && pictures[idx]) {
+          pictures[idx].img = img;
+        }
+      });
+    });
   }
 
   function drawFrame(ctx, w, h, picture, caption) {
@@ -121,7 +131,6 @@
       }
     }
 
-    // Top-left Transfiguration sunlight overlay
     const sun = ctx.createRadialGradient(0, 0, 10, 0, 0, w * 0.72);
     sun.addColorStop(0, "rgba(255, 255, 245, 0.9)");
     sun.addColorStop(0.3, "rgba(255, 240, 185, 0.42)");
@@ -129,7 +138,6 @@
     ctx.fillStyle = sun;
     ctx.fillRect(0, 0, w, h);
 
-    // White Aria title over top-left
     ctx.font = '48px "Aria", Georgia, serif';
     ctx.fillStyle = "#ffffff";
     ctx.shadowColor = "rgba(0,0,0,0.45)";
@@ -138,7 +146,6 @@
     ctx.fillText("Sermon on the Mnt", 32, 68);
     ctx.shadowBlur = 0;
 
-    // Caption bar
     ctx.fillStyle = "rgba(255, 252, 244, 0.92)";
     ctx.fillRect(0, h - 68, w, 68);
     ctx.font = "26px Georgia, serif";
@@ -153,6 +160,7 @@
         const xhr = new XMLHttpRequest();
         xhr.open("GET", src, true);
         xhr.responseType = "arraybuffer";
+        xhr.timeout = 4000;
         xhr.onload = () => {
           if (xhr.status === 200 || (xhr.status === 0 && xhr.response)) {
             resolve(xhr.response);
@@ -161,6 +169,7 @@
           }
         };
         xhr.onerror = () => resolve(null);
+        xhr.ontimeout = () => resolve(null);
         xhr.send();
       } catch {
         resolve(null);
@@ -222,10 +231,32 @@
     });
   }
 
-  function speakTrack(text, onCaption) {
+  // Plays OS speechSynthesis for the user AND emits a brief Web Audio cue into
+  // `dest` so the recorded WebM audio stream is never silent at TTS boundaries.
+  function speakTrack(text, ctx, dest, onCaption) {
     return new Promise((resolve) => {
-      if (!isRunning || !text || !("speechSynthesis" in window)) return resolve();
+      if (!isRunning || !text) return resolve();
       if (onCaption) onCaption(text);
+
+      if (ctx && dest) {
+        try {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.value = 528;
+          gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.04, ctx.currentTime + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.26);
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (!("speechSynthesis" in window)) return resolve();
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.rate = TTS_RATE;
@@ -268,8 +299,8 @@
     canvas.height = 720;
     const ctx = canvas.getContext("2d");
 
-    setStatus("Loading pictures & audio...");
-    const pictures = await preloadPictures();
+    const pictures = IMAGE_SOURCES.map((item) => ({ img: null, caption: item.caption }));
+    startNonBlockingPictureLoad(pictures);
 
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     audioCtx = AudioContextClass ? new AudioContextClass() : null;
@@ -277,6 +308,8 @@
       await audioCtx.resume().catch(() => {});
     }
     const audioDest = audioCtx ? audioCtx.createMediaStreamDestination() : null;
+
+    setStatus("Decoding MP3s...");
     const bufferMap = await decodeAllAudio(audioCtx);
 
     let slideIdx = 0;
@@ -326,8 +359,7 @@
       if (track.type === "audio") {
         await playAudioTrack(track.src, bufferMap, audioCtx, audioDest);
       } else if (track.text) {
-        // Immediate handoff after prophesied.mp3 with zero extra gap
-        await speakTrack(track.text, (spoken) => {
+        await speakTrack(track.text, audioCtx, audioDest, (spoken) => {
           currentCaption = spoken;
         });
       }
