@@ -33,13 +33,13 @@
   let activeUtterance = null;
   let trackTimer = null;
 
-  // Lower resolution for Chromebook / low-power devices (still square)
+  // Low resolution for Chromebook (still square)
   const CANVAS_SIZE = 512;
   const CAPTURE_FPS = 15;
 
   let audioCtx = null;
-  let audioDest = null;          // MediaStreamDestination → recorder
-  let monitorGain = null;        // also feeds speakers so user hears the MP3s
+  let audioDest = null;
+  let monitorGain = null;
   let keepAliveOsc = null;
   let activeRecorder = null;
   let recorderStoppedPromise = null;
@@ -53,7 +53,7 @@
   let bgImage = null;
   let bgImageReady = false;
 
-  // Preload the smiling Jesus background
+  // Preload background
   (function loadBg() {
     const img = new Image();
     img.onload = () => {
@@ -68,7 +68,7 @@
     img.src = BG_IMAGE_SRC;
   })();
 
-  // Hide the video element until a finished WebM is ready and buffered
+  // Hide video until finished WebM is buffered
   if (webmPreview) {
     webmPreview.style.opacity = "0";
     webmPreview.style.transition = "opacity 0.9s ease";
@@ -121,27 +121,41 @@
     }
   }
 
-  // StreamElements free TTS (Brian voice). Returns real MP3 that can be mixed into the WebM.
-  // This endpoint is commonly used by web alerts and is far more CORS-friendly than Google Translate.
+  // Fetch real TTS audio (MP3) so it can be mixed into the WebM.
+  // Google Translate TTS is blocked by CORS, so we try a few public CORS proxies.
   async function fetchTtsArrayBuffer(text) {
-    const cleaned = (text || "").trim().slice(0, 250);
+    const cleaned = (text || "").trim().slice(0, 180);
     if (!cleaned) return null;
-    try {
-      const url =
-        "https://api.streamelements.com/kappa/v2/speech?voice=Brian&text=" +
-        encodeURIComponent(cleaned);
-      const res = await fetch(url, { cache: "no-store" });
-      if (!res.ok) return null;
-      const buf = await res.arrayBuffer();
-      if (!buf || buf.byteLength < 400) return null;
-      return buf;
-    } catch (err) {
-      console.warn("StreamElements TTS fetch failed:", err);
-      return null;
+
+    const googleUrl =
+      "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q=" +
+      encodeURIComponent(cleaned);
+
+    const candidates = [
+      // Direct (rarely works)
+      googleUrl,
+      // Public CORS proxies
+      "https://corsproxy.io/?" + encodeURIComponent(googleUrl),
+      "https://api.allorigins.win/raw?url=" + encodeURIComponent(googleUrl),
+      "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(googleUrl),
+    ];
+
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) continue;
+        const buf = await res.arrayBuffer();
+        // Valid Google TTS MP3s are usually > 1 KB
+        if (buf && buf.byteLength > 800) return buf;
+      } catch {
+        // try next
+      }
     }
+    console.warn("All TTS fetch attempts failed for:", cleaned.slice(0, 40));
+    return null;
   }
 
-  // Decode the four local MP3s + the three TTS phrases so everything can go into the WebM.
+  // Decode local MP3s + TTS audio so both go into the WebM.
   async function decodeAllAudio(ctx, token, ttsTexts) {
     const map = new Map();
     const total = AUDIO_FILES.length + ttsTexts.length;
@@ -166,7 +180,7 @@
       })
     );
 
-    // 2) TTS audio (real speech that will be mixed into the WebM)
+    // 2) TTS phrases → real audio buffers for the WebM
     for (let i = 0; i < ttsTexts.length; i++) {
       const key = `tts:${i}`;
       const text = ttsTexts[i];
@@ -206,13 +220,12 @@
     ];
   }
 
-  // Original lightning (exact coordinates and draw order restored)
+  // Original lightning
   function drawLightningBolt(ctx, startX, startY, endX, endY, seed, intensity = 1) {
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Outer glow
     ctx.strokeStyle = `rgba(255, 240, 180, ${0.35 * intensity})`;
     ctx.shadowColor = "#ffe08a";
     ctx.shadowBlur = 48;
@@ -220,7 +233,6 @@
     pathBolt(ctx, startX, startY, endX, endY, seed, 1.4);
     ctx.stroke();
 
-    // Core
     ctx.strokeStyle = "#fffef0";
     ctx.shadowColor = "#ffd86b";
     ctx.shadowBlur = 18;
@@ -228,7 +240,6 @@
     pathBolt(ctx, startX, startY, endX, endY, seed, 1);
     ctx.stroke();
 
-    // Thin bright core
     ctx.strokeStyle = "#ffffff";
     ctx.shadowBlur = 6;
     ctx.lineWidth = 2;
@@ -261,7 +272,6 @@
     const isStriking = strikeCycle < 280;
     const flash = isStriking ? 0.42 : 0;
 
-    // --- Background: smiling Jesus image (or painted fallback) ---
     if (bgImageReady && bgImage) {
       const img = bgImage;
       const scale = Math.max(size / img.width, size / img.height);
@@ -271,7 +281,6 @@
       const y = (size - h) / 2;
       ctx.drawImage(img, x, y, w, h);
 
-      // Soft warm vignette so text stays readable
       const vig = ctx.createRadialGradient(
         size * 0.5, size * 0.4, size * 0.2,
         size * 0.5, size * 0.5, size * 0.85
@@ -282,7 +291,6 @@
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, size, size);
     } else {
-      // Fallback sky if image not loaded
       const sky = ctx.createLinearGradient(0, 0, 0, size);
       sky.addColorStop(0, "#141a26");
       sky.addColorStop(0.55, "#343e52");
@@ -291,7 +299,7 @@
       ctx.fillRect(0, 0, size, size);
     }
 
-    // Lightning strikes (original positions — drawn on top of the image)
+    // Original lightning positions (on top of image)
     if (isStriking) {
       const boltSeed = Math.floor(nowMs / 1800);
       const intensity = 1 - strikeCycle / 280;
@@ -304,13 +312,11 @@
       }
     }
 
-    // Soft flash overlay on strike
     if (flash > 0) {
       ctx.fillStyle = `rgba(255, 250, 220, ${flash * 0.22})`;
       ctx.fillRect(0, 0, size, size);
     }
 
-    // Title
     ctx.font = '28px "Aria", Georgia, serif';
     ctx.fillStyle = "#ffffff";
     ctx.shadowColor = "rgba(0,0,0,0.65)";
@@ -319,7 +325,7 @@
     ctx.fillText("Sermon on the Mnt", 18, 40);
     ctx.shadowBlur = 0;
 
-    // Caption bar — never shows the spoken TTS text
+    // Caption never shows the spoken TTS text
     ctx.fillStyle = "rgba(255, 252, 244, 0.92)";
     ctx.fillRect(0, size - 56, size, 56);
     ctx.font = "18px Georgia, serif";
@@ -328,7 +334,6 @@
     ctx.fillText(caption || "", size / 2, size - 22);
   }
 
-  // Play a decoded AudioBuffer into both the recorder and the speakers
   function playBuffer(decoded, token) {
     return new Promise((resolve) => {
       if (!isPlaying || token !== runToken || !audioCtx || !decoded || !audioDest) {
@@ -362,7 +367,6 @@
         return resolve();
       }
 
-      // Fallback silence
       trackTimer = setTimeout(() => {
         trackTimer = null;
         resolve();
@@ -370,8 +374,8 @@
     });
   }
 
-  // Prefer real TTS audio that was fetched & decoded into bufferMap (goes into the WebM).
-  // Fall back to browser speechSynthesis (live only) + silence in the WebM if the fetch failed.
+  // Prefer real TTS audio that was fetched into bufferMap (this goes into the WebM).
+  // Fall back to browser speechSynthesis (live only) if the fetch failed.
   function recordTtsTrack(ttsIndex, text, bufferMap, token) {
     return new Promise(async (resolve) => {
       if (!isPlaying || token !== runToken) return resolve();
@@ -380,13 +384,12 @@
       const decoded = bufferMap && bufferMap.get(key);
 
       if (decoded) {
-        // Real speech is mixed into the WebM and also played to the speakers
         setStatus(`Speaking (in WebM): "${(text || "").slice(0, 42)}${(text || "").length > 42 ? "…" : ""}"`);
         await playBuffer(decoded, token);
         return resolve();
       }
 
-      // Fallback: live speechSynthesis (heard only) + matching silence in the WebM
+      // Fallback: live browser TTS only (not in WebM)
       const cleaned = (text || "").trim();
       if (!cleaned) return resolve();
 
@@ -516,8 +519,7 @@
     return blob;
   }
 
-  // Place finished WebM on the <video> element.
-  // Starts hidden + silent. Only after fully buffered does it fade in and play with volume.
+  // Finished WebM: hidden + silent until fully buffered, then fade in with volume.
   function putBlobOnVideo(blob) {
     if (!webmPreview || !blob || blob.size === 0) return;
 
@@ -617,7 +619,6 @@
     }
     setStatus("Buffering…");
 
-    // Keep preview hidden during generation
     if (webmPreview) {
       webmPreview.style.display = "none";
       webmPreview.style.opacity = "0";
@@ -672,7 +673,7 @@
     activeRecorder = recordedMimeType
       ? new MediaRecorder(combinedStream, {
           mimeType: recordedMimeType,
-          videoBitsPerSecond: 800000,   // keep file small
+          videoBitsPerSecond: 800000,
         })
       : new MediaRecorder(combinedStream);
 
@@ -713,7 +714,6 @@
       for (const track of tracks) {
         if (!isPlaying || token !== runToken) break;
 
-        // Caption never shows the free-form TTS text
         currentCaption = track.label;
         setStatus(`Recording ${track.id}/7: ${track.label}`);
 
