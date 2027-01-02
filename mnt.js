@@ -6,6 +6,14 @@
     "audio/faithful_in_few_things.mp3",
   ];
 
+  const AUDIO_CAPTIONS = {
+    "audio/prophesied.mp3": "Many will say to me, Lord, Lord did we not:",
+    "audio/devils.mp3": "And in thy name have:",
+    "audio/works.mp3": "And in thy name:",
+    "audio/faithful_in_few_things.mp3":
+      "Then I will say to them, well done, my good and faithful servant, you have been faithful in few things",
+  };
+
   const FALLBACK_AUDIO_DURATION_MS = 4000;
   const TTS_RATE = 1.15;
   const MALE_VOICE_HINTS = [
@@ -236,13 +244,13 @@
 
   function getSevenTracks(ttsTexts) {
     return [
-      { id: 1, type: "audio", src: AUDIO_FILES[0], label: "prophesied.mp3" },
+      { id: 1, type: "audio", src: AUDIO_FILES[0], label: AUDIO_CAPTIONS[AUDIO_FILES[0]] },
       { id: 2, type: "tts", ttsIndex: 0, text: ttsTexts[0] || "", label: ttsTexts[0] || "" },
-      { id: 3, type: "audio", src: AUDIO_FILES[1], label: "devils.mp3" },
+      { id: 3, type: "audio", src: AUDIO_FILES[1], label: AUDIO_CAPTIONS[AUDIO_FILES[1]] },
       { id: 4, type: "tts", ttsIndex: 1, text: ttsTexts[1] || "", label: ttsTexts[1] || "" },
-      { id: 5, type: "audio", src: AUDIO_FILES[2], label: "works.mp3" },
+      { id: 5, type: "audio", src: AUDIO_FILES[2], label: AUDIO_CAPTIONS[AUDIO_FILES[2]] },
       { id: 6, type: "tts", ttsIndex: 2, text: ttsTexts[2] || "", label: ttsTexts[2] || "" },
-      { id: 7, type: "audio", src: AUDIO_FILES[3], label: "faithful_in_few_things.mp3" },
+      { id: 7, type: "audio", src: AUDIO_FILES[3], label: AUDIO_CAPTIONS[AUDIO_FILES[3]] },
     ];
   }
 
