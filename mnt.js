@@ -11,7 +11,7 @@
     "audio/devils.mp3": "And in thy name have:",
     "audio/works.mp3": "And in thy name:",
     "audio/faithful_in_few_things.mp3":
-      "Then I will say to them, well done, my good and faithful servant, you have been faithful in few things",
+      "You have been faithful in few things",
   };
 
   const FALLBACK_AUDIO_DURATION_MS = 4000;
