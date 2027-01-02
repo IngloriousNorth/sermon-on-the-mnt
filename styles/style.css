@@ -15,9 +15,10 @@ body {
   color: #e8e0d0;
   min-height: 100vh;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 24px 16px;
+  padding: 24px 16px 68px;
   position: relative;
   overflow-x: hidden;
 
@@ -333,4 +334,39 @@ button:disabled {
   background: #0a0610;
   aspect-ratio: 1 / 1;
   border: 1px solid rgba(180, 150, 90, 0.25);
+}
+
+/* Footer bar for Privacy & Terms links */
+.site-footer {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 15;
+  display: flex;
+  justify-content: center;
+  padding: 12px 20px;
+  background: rgba(10, 6, 20, 0.72);
+  border-top: 1px solid rgba(180, 150, 90, 0.25);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.site-footer nav {
+  display: flex;
+  gap: 20px;
+}
+
+.site-footer a {
+  color: #e8be5a;
+  font-size: 0.9rem;
+  text-decoration: none;
+  transition: color 0.15s, text-shadow 0.15s;
+}
+
+.site-footer a:hover,
+.site-footer a:focus-visible {
+  color: #fff3c4;
+  text-shadow: 0 0 12px rgba(255, 220, 130, 0.55);
+  outline: none;
 }
